@@ -1,4 +1,5 @@
 import type { Plugin, PluginInput } from "@opencode-ai/plugin"
+import { createHash } from "node:crypto"
 import { defaultBackoffMs, isAuthFailure, isRateLimit, isRetryable5xx, parseRetryAfter } from "./backoff.js"
 import { minCooldownMs, refreshExpiredCooldowns } from "./accounts.js"
 import { loadStore, saveStore } from "./storage.js"
@@ -9,9 +10,9 @@ import { logEvent, toast } from "./telemetry.js"
 import type { Account, StoreFile } from "./types.js"
 import { LB_COMMANDS } from "./config.js"
 import { maxAttempts, readMode, telemetryEnabled, trace, withTimeout } from "./debug.js"
-import { LBPinTool, LBPolicyTool, LBStatusTool, LBUnpinTool } from "./tools.js"
+import { LBAuthListTool, LBForgetTool, LBPinTool, LBPolicyTool, LBStatusTool, LBUnpinTool } from "./tools.js"
 import { handled } from "./command-handled.js"
-import { hydrateStoreAuth, refreshProviderAuth, registerAuthResolver, setProviderAuth, type RuntimeAuthState } from "./runtime-auth.js"
+import { refreshProviderAuth, registerAuthResolver, type RuntimeAuthState } from "./runtime-auth.js"
 
 let initialPickToastShown = false
 
@@ -86,6 +87,53 @@ function providerBaseURL(provider: any): string {
   return "https://api.openai.com/v1"
 }
 
+function shortHash(input: string) {
+  return createHash("sha256").update(input).digest("hex").slice(0, 10)
+}
+
+function normalizeIDFragment(input: string) {
+  return input.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48)
+}
+
+function authFingerprint(
+  providerID: string,
+  mode: "oauth" | "other",
+  apiKey: string,
+  accountID?: string,
+  userEmail?: string,
+) {
+  const identity = accountID || userEmail || ""
+  return `${providerID}|${mode}|${identity}|${shortHash(apiKey)}`
+}
+
+function baseAccountID(
+  providerID: string,
+  accountID: string | undefined,
+  userEmail: string | undefined,
+  apiKey: string,
+) {
+  if (userEmail) {
+    const emailPart = normalizeIDFragment(userEmail)
+    if (emailPart) return `${providerID}:${emailPart}`
+  }
+  if (accountID) {
+    const acctPart = normalizeIDFragment(accountID)
+    if (acctPart) return `${providerID}:${acctPart}`
+  }
+  return `${providerID}:${shortHash(apiKey)}`
+}
+
+function uniqueAccountID(store: StoreFile, preferredID: string, fingerprint: string) {
+  const existing = store.accounts.find((a) => a.id === preferredID)
+  if (!existing || existing.auth_fingerprint === fingerprint) return preferredID
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${preferredID}-${i}`
+    const hit = store.accounts.find((a) => a.id === candidate)
+    if (!hit || hit.auth_fingerprint === fingerprint) return candidate
+  }
+  return `${preferredID}-${shortHash(fingerprint)}`
+}
+
 function upsertAccount(
   store: StoreFile,
   providerID: string,
@@ -97,22 +145,33 @@ function upsertAccount(
 ) {
   const resolvedBaseURL =
     providerID === "openai" && mode === "oauth" ? "https://chatgpt.com/backend-api" : providerBaseURL(provider)
-  const existing = store.accounts.find((x) => x.id === providerID)
+  const fingerprint = authFingerprint(providerID, mode, apiKey, accountID, userEmail)
+  const existing = store.accounts.find(
+    (x) =>
+      x.auth_fingerprint === fingerprint ||
+      (x.provider_id === providerID && !x.auth_fingerprint && x.id === providerID),
+  )
   if (existing) {
     existing.enabled = true
     existing.disabled_reason = undefined
     existing.base_url = resolvedBaseURL
     existing.api_key = apiKey
+    existing.auth_mode = mode
+    existing.auth_fingerprint = fingerprint
     existing.chatgpt_account_id = accountID
     existing.user_email = userEmail
     existing.label = provider?.name ?? providerID
     return
   }
 
+  const preferredID = baseAccountID(providerID, accountID, userEmail, apiKey)
+  const accountIDValue = uniqueAccountID(store, preferredID, fingerprint)
   const next: Account = {
-    id: providerID,
+    id: accountIDValue,
     provider_id: providerID,
     label: provider?.name ?? providerID,
+    auth_mode: mode,
+    auth_fingerprint: fingerprint,
     enabled: true,
     base_url: resolvedBaseURL,
     api_key: apiKey,
@@ -200,7 +259,6 @@ async function lbFetch(inputCtx: PluginInput, requestInput: RequestInfo | URL, i
   for (let attempt = 1; attempt <= attemptsMax; attempt++) {
     const now = Date.now()
     const store = await loadStore()
-    await hydrateStoreAuth(store, true)
     await trace("lb.attempt", {
       attempt,
       attemptsMax,
@@ -237,10 +295,6 @@ async function lbFetch(inputCtx: PluginInput, requestInput: RequestInfo | URL, i
     if (isFirstPick && !initialPickToastShown && telemetryEnabled(mode)) {
       initialPickToastShown = true
       await toast(inputCtx, `LB pick: ${accountBadge(account)} (${store.policy.mode})`)
-    }
-    if (!account.api_key) {
-      await refreshProviderAuth(account.provider_id)
-      await hydrateStoreAuth(store, false)
     }
     if (!account.api_key) {
       await trace("lb.account.missing_auth", { accountID: account.id, providerID: account.provider_id })
@@ -352,6 +406,14 @@ async function handleSlashCommand(command: string, argumentsText: string): Promi
     if (!accountID) return "usage: /lb-pin <account-id>"
     return await LBPinTool.execute({ account_id: accountID }, {} as any)
   }
+  if (command === "lb-forget") {
+    const accountID = argumentsText.trim()
+    if (!accountID) return "usage: /lb-forget <account-id>"
+    return await LBForgetTool.execute({ account_id: accountID }, {} as any)
+  }
+  if (command === "lb-auth-list") {
+    return await LBAuthListTool.execute({}, {} as any)
+  }
   if (command === "lb-unpin") {
     return await LBUnpinTool.execute({}, {} as any)
   }
@@ -416,7 +478,6 @@ function createProviderHook(providerID: string): Plugin {
           const store = await loadStore()
           const runtimeAuth = await refreshProviderAuth(providerID)
           if (runtimeAuth?.apiKey) {
-            setProviderAuth(providerID, runtimeAuth)
             upsertAccount(
               store,
               providerID,
@@ -443,6 +504,8 @@ function createProviderHook(providerID: string): Plugin {
       lb_status: LBStatusTool,
       lb_policy: LBPolicyTool,
       lb_pin: LBPinTool,
+      lb_forget: LBForgetTool,
+      lb_auth_list: LBAuthListTool,
       lb_unpin: LBUnpinTool,
     },
     "command.execute.before": async (event) => {

@@ -45,6 +45,8 @@ export type Account = {
   id: string
   provider_id: string
   label: string
+  auth_mode?: "oauth" | "other"
+  auth_fingerprint?: string
   enabled: boolean
   base_url: string
   api_key: string

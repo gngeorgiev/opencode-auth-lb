@@ -8,6 +8,8 @@ describe("config", () => {
     expect(next.command?.["lb-status"]).toBeTruthy()
     expect(next.command?.["lb-policy"]).toBeTruthy()
     expect(next.command?.["lb-pin"]).toBeTruthy()
+    expect(next.command?.["lb-forget"]).toBeTruthy()
+    expect(next.command?.["lb-auth-list"]).toBeTruthy()
     expect(next.command?.["lb-unpin"]).toBeTruthy()
   })
 

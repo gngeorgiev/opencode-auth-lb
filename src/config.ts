@@ -25,6 +25,14 @@ export const LB_COMMANDS: NonNullable<ConfigLike["command"]> = {
     description: "Pin LB to an account id",
     template: "/lb-pin $ARGUMENTS",
   },
+  "lb-forget": {
+    description: "Forget a stored account id",
+    template: "/lb-forget $ARGUMENTS",
+  },
+  "lb-auth-list": {
+    description: "List stored auth accounts",
+    template: "/lb-auth-list",
+  },
   "lb-unpin": {
     description: "Remove LB pin",
     template: "/lb-unpin",

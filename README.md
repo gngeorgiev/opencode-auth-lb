@@ -5,7 +5,7 @@ Native OpenCode plugin (TypeScript) that load-balances OpenAI-compatible request
 ## What it does
 
 - Hooks into provider `auth.loader` and injects a custom `fetch`.
-- Auto-discovers connected providers from `client.provider.list()` (no manual account JSON required).
+- Auto-discovers providers and keeps a plugin-owned multi-account credential store for repeated logins.
 - Supports policies:
   - `sticky`
   - `round_robin_message`
@@ -17,12 +17,14 @@ Native OpenCode plugin (TypeScript) that load-balances OpenAI-compatible request
 - Handles failover and cooldown persistence on `429`/`5xx`.
 - Disables account on `401`/`403`.
 - For OpenAI OAuth accounts, routes requests to `chatgpt.com/backend-api/codex/responses`.
-- Persists state to:
+- Persists state + plugin-managed credentials to:
   - `~/.local/share/opencode/openai-lb-accounts.json`
 - Registers slash commands automatically:
   - `/lb-status`
   - `/lb-policy <mode>`
   - `/lb-pin <account-id>`
+  - `/lb-forget <account-id>`
+  - `/lb-auth-list`
   - `/lb-unpin`
 
 ## Install
@@ -159,9 +161,26 @@ Example:
 /lb-unpin
 ```
 
+### `/lb-auth-list`
+
+Lists plugin-owned stored accounts, including provider, auth mode, email (if known), readiness/cooldown, and active/pinned markers.
+
+### `/lb-forget <account-id>`
+
+Removes one stored account from the plugin account store.
+
+- clears pin if that account was pinned
+- remaps active indexes safely
+- account must be re-added with `opencode auth login` if needed again
+
+### Multi-account enrollment (OpenAI)
+
+Run `opencode auth login` repeatedly with different OpenAI accounts.
+Each successful login is captured as its own plugin account record and can be rotated independently.
+
 ### Where account IDs come from
 
-Use `/lb-status` and copy the account id shown per row (for example `openai`, `openrouter`, `groq`).
+Use `/lb-status` and copy the account id shown per row (for example `openai:alice-example.com`, `openai:bob-example.com`, `openrouter:<id>`).
 
 ## Register in OpenCode
 
@@ -239,4 +258,5 @@ Notes:
 ## Notes
 
 - This is now a real OpenCode plugin; the prior Go sidecar has been removed.
-- It works best when providers are connected through OpenCode auth so they are discoverable with usable credentials.
+- It supports multi-login for OpenAI by persisting each discovered credential set in the plugin store.
+- Credentials are stored in the plugin file with mode `0600`; protect this file as a secret.
