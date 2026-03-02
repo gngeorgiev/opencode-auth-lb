@@ -392,6 +392,37 @@ async function injectRawOutput(client: PluginInput["client"], sessionID: string,
   })
 }
 
+function isAuthLoginCommand(name: string, argumentsText: string) {
+  const normalizedName = name.trim().toLowerCase()
+  const normalizedArgs = argumentsText.trim().toLowerCase()
+  if (normalizedName === "auth.login" || normalizedName === "auth-login") return true
+  if (normalizedName === "auth" && (normalizedArgs === "login" || normalizedArgs.startsWith("login "))) return true
+  return normalizedName.includes("auth") && normalizedName.includes("login")
+}
+
+async function warmupProviderForAuthCapture(inputCtx: PluginInput, providerID: string) {
+  const providers = await inputCtx.client.provider.list({}).catch(() => undefined)
+  const payload = providers?.data
+  if (!payload) return false
+  const provider = payload.all.find((item) => item.id === providerID)
+  if (!provider) return false
+  const preferred = payload.default?.[providerID]
+  const modelID = (preferred && provider.models?.[preferred] ? preferred : Object.keys(provider.models ?? {})[0]) ?? ""
+  if (!modelID) return false
+  await inputCtx.client.tool.list({ query: { provider: providerID, model: modelID } }).catch(() => undefined)
+  return true
+}
+
+async function autoCaptureOnAuthLogin(inputCtx: PluginInput, providerID: string) {
+  // Run a short retry loop because command completion and auth state writes can race.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const ok = await warmupProviderForAuthCapture(inputCtx, providerID)
+    await trace("auth.auto_capture.attempt", { providerID, attempt, ok })
+    if (ok) return
+    await sleep(800)
+  }
+}
+
 async function handleSlashCommand(command: string, argumentsText: string): Promise<string | null> {
   if (command === "lb-status") {
     return await LBStatusTool.execute({}, {} as any)
@@ -513,6 +544,17 @@ function createProviderHook(providerID: string): Plugin {
       if (output === null) return
       await injectRawOutput(input.client, event.sessionID, output)
       handled()
+    },
+    event: async ({ event }) => {
+      if (providerID !== "openai") return
+      if (event.type !== "command.executed") return
+      if (!isAuthLoginCommand(event.properties.name, event.properties.arguments)) return
+      await trace("auth.auto_capture.trigger", {
+        providerID,
+        command: event.properties.name,
+        arguments: event.properties.arguments,
+      })
+      await autoCaptureOnAuthLogin(input, providerID)
     },
   })
 }

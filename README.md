@@ -176,7 +176,8 @@ Removes one stored account from the plugin account store.
 ### Multi-account enrollment (OpenAI)
 
 Run `opencode auth login` repeatedly with different OpenAI accounts.
-Each successful login is captured as its own plugin account record and can be rotated independently.
+The plugin auto-captures each successful login into its own account record (no chat prompt required).
+If a login does not appear immediately in `/lb-auth-list`, run `/lb-auth-list` again or send one OpenAI request to force a loader refresh.
 
 ### Where account IDs come from
 
