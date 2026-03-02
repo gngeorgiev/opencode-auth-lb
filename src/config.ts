@@ -29,10 +29,6 @@ export const LB_COMMANDS: NonNullable<ConfigLike["command"]> = {
     description: "Remove LB pin",
     template: "/lb-unpin",
   },
-  "lb-debug": {
-    description: "Show LB debug mode and trace path",
-    template: "/lb-debug",
-  },
 }
 
 export function mergeLBCommands(config: ConfigLike): { changed: boolean; next: ConfigLike } {

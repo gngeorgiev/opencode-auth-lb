@@ -69,6 +69,24 @@ describe("policy", () => {
     expect(sel.switched).toBe(true)
   })
 
+  test("usage_balanced uses flat hysteresis gap, not relative-to-best", () => {
+    const store = baseStore()
+    store.policy.mode = "usage_balanced"
+    store.policy.delta_percent = 10 // flat gap of 0.10
+    store.state.active_index = 0
+
+    // current score 0.71
+    store.accounts[0]!.quota.daily_used = 29
+    store.accounts[0]!.quota.weekly_used = 29
+    // best score 0.80
+    store.accounts[1]!.quota.daily_used = 20
+    store.accounts[1]!.quota.weekly_used = 20
+
+    const sel = selectAccount(store)
+    expect(sel.index).toBe(0)
+    expect(sel.switched).toBe(false)
+  })
+
   test("round_robin_message rotates on threshold", () => {
     const store = baseStore()
     store.policy.mode = "round_robin_message"

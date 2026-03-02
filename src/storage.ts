@@ -10,7 +10,11 @@ function migrate(input: Partial<StoreFile>): StoreFile {
     policy: { ...DEFAULT_STORE.policy, ...(input.policy ?? {}) },
     quota: { ...DEFAULT_STORE.quota, ...(input.quota ?? {}) },
     state: { ...DEFAULT_STORE.state, ...(input.state ?? {}) },
-    accounts: input.accounts ?? [],
+    accounts: (input.accounts ?? []).map((account) => ({
+      ...account,
+      // Never keep persisted secrets in-memory from disk; runtime auth hydration fills these.
+      api_key: "",
+    })),
   }
   return merged
 }
@@ -30,8 +34,16 @@ export async function loadStore(filePath = defaultStorePath()): Promise<StoreFil
 
 export async function saveStore(store: StoreFile, filePath = defaultStorePath()) {
   const next = migrate(store)
+  const persisted: StoreFile = {
+    ...next,
+    accounts: next.accounts.map((account) => ({
+      ...account,
+      // Persist metadata only. API keys/tokens remain runtime-only.
+      api_key: "",
+    })),
+  }
   await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 })
   const tmp = `${filePath}.tmp`
-  await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
+  await writeFile(tmp, `${JSON.stringify(persisted, null, 2)}\n`, { mode: 0o600 })
   await rename(tmp, filePath)
 }

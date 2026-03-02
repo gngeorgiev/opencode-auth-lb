@@ -99,8 +99,9 @@ export function selectAccount(store: StoreFile, modelID?: string, now = Date.now
   }
 
   const curScore = score(store.accounts[active], store)
+  // Flat hysteresis gap: delta_percent=10 means switch only when best-current > 0.10.
   const delta = Math.max(0, store.policy.delta_percent) / 100
-  if (curScore < bestScore * (1 - delta)) {
+  if (curScore < bestScore - delta) {
     return { index: bestIndex, score: curScore, bestScore, switched: true, switchReason: "usage-hysteresis" }
   }
 

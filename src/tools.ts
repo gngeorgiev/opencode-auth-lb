@@ -2,14 +2,15 @@ import { tool } from "@opencode-ai/plugin/tool"
 import { renderStatus } from "./commands.js"
 import { loadStore, saveStore } from "./storage.js"
 import type { StoreFile } from "./types.js"
-import { debugLogPath, maxAttempts, readMode, telemetryEnabled } from "./debug.js"
 import { maybeRefreshQuota, resetStaleQuotaFallback } from "./quota.js"
+import { hydrateStoreAuth } from "./runtime-auth.js"
 
 export const LBStatusTool = tool({
   description: "Show OpenAI LB status including active account and usage",
   args: {},
   async execute() {
     const store = await loadStore()
+    await hydrateStoreAuth(store, true)
     const now = Date.now()
     await maybeRefreshQuota(store, now)
     resetStaleQuotaFallback(store, now)
@@ -54,14 +55,5 @@ export const LBUnpinTool = tool({
     store.state.pinned_account_id = null
     await saveStore(store)
     return "unpinned"
-  },
-})
-
-export const LBDebugTool = tool({
-  description: "Show LB debug mode and trace config",
-  args: {},
-  async execute() {
-    const mode = readMode()
-    return `mode=${mode} trace=${debugLogPath()} max_attempts=${maxAttempts()} telemetry=${telemetryEnabled(mode)}`
   },
 })

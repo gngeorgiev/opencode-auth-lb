@@ -11,11 +11,15 @@ Native OpenCode plugin (TypeScript) that load-balances OpenAI-compatible request
   - `round_robin_message`
   - `round_robin_time`
   - `usage_balanced` (daily/weekly normalized remaining + hysteresis)
+- In `usage_balanced`, quota refresh is triggered by either:
+  - refresh interval in minutes
+  - number of successful messages since last quota sync
 - Handles failover and cooldown persistence on `429`/`5xx`.
 - Disables account on `401`/`403`.
+- For OpenAI OAuth accounts, routes requests to `chatgpt.com/backend-api/codex/responses`.
 - Persists state to:
   - `~/.local/share/opencode/openai-lb-accounts.json`
-- Optional commands:
+- Registers slash commands automatically:
   - `/lb-status`
   - `/lb-policy <mode>`
   - `/lb-pin <account-id>`
@@ -30,26 +34,33 @@ npm run build
 
 ## Commands
 
-These slash commands are backed by plugin tools (`lb_status`, `lb_policy`, `lb_pin`, `lb_unpin`, `lb_debug`) so execution is internal tool logic, not ad-hoc model text generation.
+These slash commands are backed by plugin tools (`lb_status`, `lb_policy`, `lb_pin`, `lb_unpin`) and intercepted in `command.execute.before`, so execution is internal plugin logic, not ad-hoc model text generation.
 
 ### `/lb-status`
 
-Shows current load-balancer state:
+Shows current load-balancer state and per-account quota usage:
 
 - active account marker (`*`)
 - account id + provider id
+- account email (when available from OpenAI OAuth token)
 - computed score (for policy comparisons)
 - cooldown status (`ready` or remaining seconds)
-- current mode, message counter, and pin state
+- quota bars (`daily`, `weekly`) with `% left`
+- reset countdown (`resets in ...`)
+- only settings relevant to current mode
 
 Example:
 
 ```text
 mode=usage_balanced
-messages=12
 pinned=none
-* openai (openai) score=0.640 ready
-  openrouter (openrouter) score=0.820 cooldown=18s
+delta_percent=10
+weights=daily:60,weekly:40
+quota_refresh_minutes=10
+quota_refresh_messages=10
+* openai <you@example.com> (openai) score=0.640 ready
+  daily : ███████████████████░ 92.0% left (resets in 5h 3m)
+  weekly: ███████████░░░░░░░░░ 53.0% left (resets in 2d 9h)
 ```
 
 ### `/lb-policy <mode>`
@@ -62,6 +73,12 @@ Supported modes:
 - `round_robin_message`: rotate after `round_robin_messages` successful messages
 - `round_robin_time`: rotate after `round_robin_minutes`
 - `usage_balanced`: choose by normalized daily+weekly remaining quota (with hysteresis)
+
+`usage_balanced` switching logic:
+
+- score = weighted remaining quota (`daily`, `weekly`)
+- switch only when current score drops below best score by `delta_percent` (hysteresis)
+- `message_counter` is not used for switching in this mode
 
 Examples:
 
@@ -114,6 +131,7 @@ Defaults if not set:
 - `round_robin_messages = 5`
 - `round_robin_minutes = 15`
 - `weights = { "daily": 60, "weekly": 40 }`
+- `delta_percent = 10`
 
 Weight values are normalized internally, so both `60/40` and `0.6/0.4` behave the same.
 
@@ -161,6 +179,8 @@ Then restart OpenCode.
 
 After restart, the plugin begins balancing immediately for the hooked providers.
 
+You do not need extra manual command wiring; command registrations are injected by the plugin.
+
 ## Debug Modes
 
 Use environment variables to isolate freeze points quickly.
@@ -188,6 +208,33 @@ Recommended binary-search flow:
 4. `OPENCODE_LB_MODE=full`
 
 If freeze starts at a specific step, that subsystem is your culprit.
+
+## Defaults
+
+Default settings (new store or missing keys):
+
+```json
+{
+  "policy": {
+    "mode": "usage_balanced",
+    "delta_percent": 10,
+    "round_robin_messages": 5,
+    "round_robin_minutes": 15,
+    "weights": { "daily": 60, "weekly": 40 }
+  },
+  "quota": {
+    "refresh_interval_minutes": 10,
+    "refresh_interval_messages": 10,
+    "cache_ttl_minutes": 30,
+    "max_wait_seconds": 300
+  }
+}
+```
+
+Notes:
+
+- existing values in `~/.local/share/opencode/openai-lb-accounts.json` are preserved
+- defaults apply when keys are missing (or for a fresh store)
 
 ## Notes
 

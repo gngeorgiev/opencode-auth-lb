@@ -9,7 +9,6 @@ describe("config", () => {
     expect(next.command?.["lb-policy"]).toBeTruthy()
     expect(next.command?.["lb-pin"]).toBeTruthy()
     expect(next.command?.["lb-unpin"]).toBeTruthy()
-    expect(next.command?.["lb-debug"]).toBeTruthy()
   })
 
   test("refreshes existing lb command template", () => {

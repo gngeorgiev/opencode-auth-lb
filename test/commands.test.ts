@@ -14,16 +14,17 @@ describe("commands", () => {
           enabled: true,
           base_url: "https://api.openai.com/v1",
           api_key: "k",
+          user_email: "alice@example.com",
           cooldown_until: 0,
           last_used_at: 0,
           last_switch_reason: "",
           quota: {
             daily_limit: 100,
             daily_used: 35,
-            daily_reset_at: 0,
+            daily_reset_at: 2_000_000_000,
             weekly_limit: 500,
             weekly_used: 120,
-            weekly_reset_at: 0,
+            weekly_reset_at: 2_000_000_000,
             last_sync_at: 0,
             source: "",
           },
@@ -31,9 +32,14 @@ describe("commands", () => {
       ],
     }
 
-    const text = renderStatus(store)
+    const text = renderStatus(store, 1_999_900_000_000)
     expect(text).toContain("daily :")
     expect(text).toContain("weekly:")
     expect(text).toContain("% left")
+    expect(text).toContain("resets in")
+    expect(text).toContain("<alice@example.com>")
+    expect(text).toContain("delta_percent=10")
+    expect(text).toContain("weights=daily:60,weekly:40")
+    expect(text).not.toContain("\nmessages=")
   })
 })

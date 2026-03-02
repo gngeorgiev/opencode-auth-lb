@@ -8,9 +8,12 @@ import { maybeRefreshQuota, resetStaleQuotaFallback } from "./quota.js"
 import { logEvent, toast } from "./telemetry.js"
 import type { Account, StoreFile } from "./types.js"
 import { LB_COMMANDS } from "./config.js"
-import { debugLogPath, maxAttempts, readMode, telemetryEnabled, trace, withTimeout } from "./debug.js"
-import { LBDebugTool, LBPinTool, LBPolicyTool, LBStatusTool, LBUnpinTool } from "./tools.js"
+import { maxAttempts, readMode, telemetryEnabled, trace, withTimeout } from "./debug.js"
+import { LBPinTool, LBPolicyTool, LBStatusTool, LBUnpinTool } from "./tools.js"
 import { handled } from "./command-handled.js"
+import { hydrateStoreAuth, refreshProviderAuth, registerAuthResolver, setProviderAuth, type RuntimeAuthState } from "./runtime-auth.js"
+
+let initialPickToastShown = false
 
 function authToKey(auth: unknown): string | undefined {
   if (!auth || typeof auth !== "object") return undefined
@@ -60,6 +63,21 @@ function authToChatGPTAccountID(auth: unknown): string | undefined {
   return undefined
 }
 
+function authToEmail(auth: unknown): string | undefined {
+  if (!auth || typeof auth !== "object") return undefined
+  const input = auth as Record<string, unknown>
+  if (typeof input.email === "string" && input.email.length > 0) return input.email
+  if (typeof input.access === "string") {
+    const payload = decodeJwtPayload(input.access)
+    const profile = payload?.["https://api.openai.com/profile"]
+    if (profile && typeof profile === "object") {
+      const email = (profile as Record<string, unknown>).email
+      if (typeof email === "string" && email.length > 0) return email
+    }
+  }
+  return undefined
+}
+
 function providerBaseURL(provider: any): string {
   const opt = provider?.options
   if (opt && typeof opt.baseURL === "string") return opt.baseURL
@@ -75,6 +93,7 @@ function upsertAccount(
   apiKey: string,
   mode: "oauth" | "other",
   accountID?: string,
+  userEmail?: string,
 ) {
   const resolvedBaseURL =
     providerID === "openai" && mode === "oauth" ? "https://chatgpt.com/backend-api" : providerBaseURL(provider)
@@ -85,6 +104,7 @@ function upsertAccount(
     existing.base_url = resolvedBaseURL
     existing.api_key = apiKey
     existing.chatgpt_account_id = accountID
+    existing.user_email = userEmail
     existing.label = provider?.name ?? providerID
     return
   }
@@ -97,6 +117,7 @@ function upsertAccount(
     base_url: resolvedBaseURL,
     api_key: apiKey,
     chatgpt_account_id: accountID,
+    user_email: userEmail,
     cooldown_until: 0,
     last_used_at: 0,
     last_switch_reason: "discovered",
@@ -108,6 +129,7 @@ function upsertAccount(
       weekly_used: 0,
       weekly_reset_at: 0,
       last_sync_at: 0,
+      last_sync_message_counter: 0,
       source: "",
     },
   }
@@ -127,6 +149,12 @@ async function sleep(ms: number): Promise<void> {
 function cloneBody(body: ArrayBuffer | undefined): ArrayBuffer | undefined {
   if (!body) return undefined
   return body.slice(0)
+}
+
+function accountBadge(account: Account | undefined): string {
+  if (!account) return "unknown"
+  if (account.user_email) return `${account.id} <${account.user_email}>`
+  return account.id
 }
 
 async function normalizeRequest(input: RequestInfo | URL, init?: RequestInit) {
@@ -172,6 +200,7 @@ async function lbFetch(inputCtx: PluginInput, requestInput: RequestInfo | URL, i
   for (let attempt = 1; attempt <= attemptsMax; attempt++) {
     const now = Date.now()
     const store = await loadStore()
+    await hydrateStoreAuth(store, true)
     await trace("lb.attempt", {
       attempt,
       attemptsMax,
@@ -204,6 +233,23 @@ async function lbFetch(inputCtx: PluginInput, requestInput: RequestInfo | URL, i
     }
 
     const account = store.accounts[selection.index]
+    const isFirstPick = store.state.message_counter === 0
+    if (isFirstPick && !initialPickToastShown && telemetryEnabled(mode)) {
+      initialPickToastShown = true
+      await toast(inputCtx, `LB pick: ${accountBadge(account)} (${store.policy.mode})`)
+    }
+    if (!account.api_key) {
+      await refreshProviderAuth(account.provider_id)
+      await hydrateStoreAuth(store, false)
+    }
+    if (!account.api_key) {
+      await trace("lb.account.missing_auth", { accountID: account.id, providerID: account.provider_id })
+      account.enabled = false
+      account.disabled_reason = "missing-auth"
+      await saveStore(store)
+      if (attempt >= attemptsMax) throw new Error(`missing auth for provider ${account.provider_id}`)
+      continue
+    }
     const [rewrittenURL, rewrittenInit] = rewriteForAccount(
       normalized.url,
       {
@@ -232,6 +278,7 @@ async function lbFetch(inputCtx: PluginInput, requestInput: RequestInfo | URL, i
 
     if (response.ok) {
       warnedAllCoolingDown = false
+      const previousAccount = store.accounts[store.state.active_index]
       if (selection.switched) {
         store.state.last_rotation_at = now
         if (telemetryEnabled(mode)) {
@@ -242,7 +289,10 @@ async function lbFetch(inputCtx: PluginInput, requestInput: RequestInfo | URL, i
             score_best: selection.bestScore,
             switch_reason: selection.switchReason,
           })
-          await toast(inputCtx, `Switched account: ${account.id}`)
+          await toast(
+            inputCtx,
+            `LB switch: ${accountBadge(previousAccount)} -> ${accountBadge(account)} (${selection.switchReason})`,
+          )
         }
       }
       account.last_used_at = now
@@ -305,9 +355,6 @@ async function handleSlashCommand(command: string, argumentsText: string): Promi
   if (command === "lb-unpin") {
     return await LBUnpinTool.execute({}, {} as any)
   }
-  if (command === "lb-debug") {
-    return await LBDebugTool.execute({}, {} as any)
-  }
   return null
 }
 
@@ -330,6 +377,23 @@ function createProviderHook(providerID: string): Plugin {
       ],
       loader: async (_auth, provider) => {
         const mode = readMode()
+        registerAuthResolver(providerID, async () => {
+          const auth = await _auth().catch(() => undefined)
+          const apiKey = authToKey(auth)
+          if (!apiKey) return undefined
+          const authMode = authType(auth) === "oauth" ? "oauth" : "other"
+          const chatgptAccountID = authToChatGPTAccountID(auth)
+          const userEmail = authToEmail(auth)
+          const baseURL =
+            providerID === "openai" && authMode === "oauth" ? "https://chatgpt.com/backend-api" : providerBaseURL(provider)
+          return {
+            apiKey,
+            mode: authMode,
+            chatgptAccountID,
+            userEmail,
+            baseURL,
+          } satisfies RuntimeAuthState
+        })
         await trace("loader.enter", { providerID, mode })
         const response = await withTimeout("auth.loader", 2000, async () => {
           const baseURL = provider.options?.baseURL ?? provider.models?.[Object.keys(provider.models)[0] ?? ""]?.api?.url
@@ -350,12 +414,18 @@ function createProviderHook(providerID: string): Plugin {
           }
 
           const store = await loadStore()
-          const auth = await _auth().catch(() => undefined)
-          const apiKey = authToKey(auth)
-          if (apiKey) {
-            const mode = authType(auth) === "oauth" ? "oauth" : "other"
-            const accountID = authToChatGPTAccountID(auth)
-            upsertAccount(store, providerID, provider, apiKey, mode, accountID)
+          const runtimeAuth = await refreshProviderAuth(providerID)
+          if (runtimeAuth?.apiKey) {
+            setProviderAuth(providerID, runtimeAuth)
+            upsertAccount(
+              store,
+              providerID,
+              provider,
+              runtimeAuth.apiKey,
+              runtimeAuth.mode,
+              runtimeAuth.chatgptAccountID,
+              runtimeAuth.userEmail,
+            )
             await saveStore(store)
           }
 
@@ -374,7 +444,6 @@ function createProviderHook(providerID: string): Plugin {
       lb_policy: LBPolicyTool,
       lb_pin: LBPinTool,
       lb_unpin: LBUnpinTool,
-      lb_debug: LBDebugTool,
     },
     "command.execute.before": async (event) => {
       const output = await handleSlashCommand(event.command, event.arguments)

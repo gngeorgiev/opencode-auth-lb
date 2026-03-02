@@ -15,6 +15,7 @@ export type PolicyConfig = {
 
 export type QuotaConfig = {
   refresh_interval_minutes: number
+  refresh_interval_messages: number
   cache_ttl_minutes: number
   max_wait_seconds: number
 }
@@ -36,6 +37,7 @@ export type AccountQuota = {
   weekly_used: number
   weekly_reset_at: number
   last_sync_at: number
+  last_sync_message_counter: number
   source: string
 }
 
@@ -47,6 +49,7 @@ export type Account = {
   base_url: string
   api_key: string
   chatgpt_account_id?: string
+  user_email?: string
   cooldown_until: number
   last_used_at: number
   last_switch_reason: string
@@ -98,7 +101,8 @@ export const DEFAULT_STORE: StoreFile = {
     weights: { daily: 60, weekly: 40 },
   },
   quota: {
-    refresh_interval_minutes: 15,
+    refresh_interval_minutes: 10,
+    refresh_interval_messages: 10,
     cache_ttl_minutes: 30,
     max_wait_seconds: 300,
   },

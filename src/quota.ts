@@ -22,6 +22,7 @@ export function hasFreshQuota(store: StoreFile, now = Date.now()) {
 
 export async function maybeRefreshQuota(store: StoreFile, now = Date.now()) {
   const refreshMs = Math.max(1, store.quota.refresh_interval_minutes) * 60_000
+  const refreshMessages = Math.max(1, store.quota.refresh_interval_messages)
   await Promise.all(
     store.accounts.map(async (account) => {
       if (!account.enabled || account.disabled_reason) {
@@ -37,11 +38,18 @@ export async function maybeRefreshQuota(store: StoreFile, now = Date.now()) {
         return
       }
       const hasNoParsedQuota = account.quota.daily_limit <= 0 || account.quota.weekly_limit <= 0
-      if (!hasNoParsedQuota && account.quota.last_sync_at > 0 && now - account.quota.last_sync_at < refreshMs) {
+      const lastSyncMessageCounter = Math.max(0, Number(account.quota.last_sync_message_counter ?? 0))
+      const messagesSinceSync = Math.max(0, store.state.message_counter - lastSyncMessageCounter)
+      const dueByMessages = messagesSinceSync >= refreshMessages
+      const dueByTime = account.quota.last_sync_at <= 0 || now - account.quota.last_sync_at >= refreshMs
+      if (!hasNoParsedQuota && !dueByTime && !dueByMessages) {
         await trace("quota.skip", {
           accountID: account.id,
-          reason: "refresh_interval",
+          reason: "refresh_interval_or_messages",
           lastSyncAt: account.quota.last_sync_at,
+          lastSyncMessageCounter,
+          messagesSinceSync,
+          refreshMessages,
           refreshMs,
         })
         return
@@ -75,6 +83,7 @@ export async function maybeRefreshQuota(store: StoreFile, now = Date.now()) {
         account.quota.weekly_used = s.used
         account.quota.weekly_reset_at = s.resetAt
         account.quota.last_sync_at = now
+        account.quota.last_sync_message_counter = store.state.message_counter
         account.quota.source = "openai_usage_api"
         await trace("quota.parsed", {
           accountID: account.id,
@@ -101,6 +110,7 @@ export async function maybeRefreshQuota(store: StoreFile, now = Date.now()) {
             weekly_limit: s.limit,
             weekly_used: s.used,
             weekly_reset_at: s.resetAt,
+            last_sync_message_counter: account.quota.last_sync_message_counter,
           },
         })
       } catch {
