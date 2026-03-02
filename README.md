@@ -189,9 +189,7 @@ In `opencode.json`:
 
 ```json
 {
-  "plugin": [
-    "file:///absolute/path/to/opencode-lb/dist/index.js"
-  ]
+  "plugin": ["file:///absolute/path/to/opencode-lb/dist/index.js"]
 }
 ```
 
@@ -199,18 +197,10 @@ Then restart OpenCode.
 
 After restart, the plugin begins balancing immediately for the hooked providers.
 
-You do not need extra manual command wiring; command registrations are injected by the plugin.
-
-## Debug Modes
+## Debug
 
 Use environment variables to isolate freeze points quickly.
 
-- `OPENCODE_LB_MODE`
-  - `full` (default): full LB behavior
-  - `lb_no_quota`: LB routing without quota fetch
-  - `loader_passthrough`: custom loader/fetch only, no LB logic
-  - `commands_only`: only slash command handling
-  - `off`: plugin effectively disabled
 - `OPENCODE_LB_MAX_ATTEMPTS` (default `3`)
 - `OPENCODE_LB_TELEMETRY=0` to disable toasts/log API calls
 - `OPENCODE_LB_TRACE=0` to disable local trace file
@@ -219,15 +209,6 @@ Use environment variables to isolate freeze points quickly.
 Default trace file:
 
 - `~/.local/share/opencode/openai-lb-debug.log`
-
-Recommended binary-search flow:
-
-1. `OPENCODE_LB_MODE=commands_only`
-2. `OPENCODE_LB_MODE=loader_passthrough`
-3. `OPENCODE_LB_MODE=lb_no_quota`
-4. `OPENCODE_LB_MODE=full`
-
-If freeze starts at a specific step, that subsystem is your culprit.
 
 ## Defaults
 
@@ -255,9 +236,3 @@ Notes:
 
 - existing values in `~/.local/share/opencode/openai-lb-accounts.json` are preserved
 - defaults apply when keys are missing (or for a fresh store)
-
-## Notes
-
-- This is now a real OpenCode plugin; the prior Go sidecar has been removed.
-- It supports multi-login for OpenAI by persisting each discovered credential set in the plugin store.
-- Credentials are stored in the plugin file with mode `0600`; protect this file as a secret.

@@ -9,7 +9,7 @@ import { maybeRefreshQuota, resetStaleQuotaFallback } from "./quota.js"
 import { logEvent, toast } from "./telemetry.js"
 import type { Account, StoreFile } from "./types.js"
 import { LB_COMMANDS } from "./config.js"
-import { maxAttempts, readMode, telemetryEnabled, trace, withTimeout } from "./debug.js"
+import { maxAttempts, telemetryEnabled, trace, withTimeout } from "./debug.js"
 import { LBAuthListTool, LBForgetTool, LBPinTool, LBPolicyTool, LBStatusTool, LBUnpinTool } from "./tools.js"
 import { handled } from "./command-handled.js"
 import { refreshProviderAuth, registerAuthResolver, type RuntimeAuthState } from "./runtime-auth.js"
@@ -250,7 +250,6 @@ async function lbFetch(inputCtx: PluginInput, requestInput: RequestInfo | URL, i
 
   const normalized = await normalizeRequest(requestInput, init)
   const started = Date.now()
-  const mode = readMode()
   const attemptsMax = maxAttempts()
   let warnedAllCoolingDown = false
   let lastStatus: number | null = null
@@ -262,15 +261,12 @@ async function lbFetch(inputCtx: PluginInput, requestInput: RequestInfo | URL, i
     await trace("lb.attempt", {
       attempt,
       attemptsMax,
-      mode,
       path: normalized.url.pathname,
     })
 
     refreshExpiredCooldowns(store, now)
-    if (mode !== "lb_no_quota") {
-      await maybeRefreshQuota(store, now)
-      resetStaleQuotaFallback(store, now)
-    }
+    await maybeRefreshQuota(store, now)
+    resetStaleQuotaFallback(store, now)
 
     const selection = selectAccount(store, extractModelID(init), now)
     if (selection.index < 0) {
@@ -279,7 +275,7 @@ async function lbFetch(inputCtx: PluginInput, requestInput: RequestInfo | URL, i
       await trace("lb.no_healthy", { waitMs, maxWaitMs, elapsedMs: now - started, attempt })
       if (!warnedAllCoolingDown) {
         warnedAllCoolingDown = true
-        if (telemetryEnabled(mode)) {
+        if (telemetryEnabled()) {
           await toast(inputCtx, `All accounts cooling down. Retrying in ${Math.ceil(waitMs / 1000)}s`, "warning")
         }
       }
@@ -292,7 +288,7 @@ async function lbFetch(inputCtx: PluginInput, requestInput: RequestInfo | URL, i
 
     const account = store.accounts[selection.index]
     const isFirstPick = store.state.message_counter === 0
-    if (isFirstPick && !initialPickToastShown && telemetryEnabled(mode)) {
+    if (isFirstPick && !initialPickToastShown && telemetryEnabled()) {
       initialPickToastShown = true
       await toast(inputCtx, `LB pick: ${accountBadge(account)} (${store.policy.mode})`)
     }
@@ -335,7 +331,7 @@ async function lbFetch(inputCtx: PluginInput, requestInput: RequestInfo | URL, i
       const previousAccount = store.accounts[store.state.active_index]
       if (selection.switched) {
         store.state.last_rotation_at = now
-        if (telemetryEnabled(mode)) {
+        if (telemetryEnabled()) {
           await logEvent(inputCtx, "openai-lb switch", {
             selected_account_id: account.id,
             policy_mode: store.policy.mode,
@@ -469,7 +465,6 @@ function createProviderHook(providerID: string): Plugin {
         },
       ],
       loader: async (_auth, provider) => {
-        const mode = readMode()
         registerAuthResolver(providerID, async () => {
           const auth = await _auth().catch(() => undefined)
           const apiKey = authToKey(auth)
@@ -487,24 +482,9 @@ function createProviderHook(providerID: string): Plugin {
             baseURL,
           } satisfies RuntimeAuthState
         })
-        await trace("loader.enter", { providerID, mode })
+        await trace("loader.enter", { providerID })
         const response = await withTimeout("auth.loader", 2000, async () => {
           const baseURL = provider.options?.baseURL ?? provider.models?.[Object.keys(provider.models)[0] ?? ""]?.api?.url
-
-          if (mode === "off" || mode === "commands_only") {
-            return {}
-          }
-
-          if (mode === "loader_passthrough") {
-            return {
-              apiKey: "opencode-openai-lb-auth",
-              ...(typeof baseURL === "string" ? { baseURL } : {}),
-              fetch: async (requestInput: RequestInfo | URL, init?: RequestInit) => {
-                await trace("loader_passthrough.fetch", { providerID, url: toURL(requestInput).toString() })
-                return fetch(requestInput, init)
-              },
-            }
-          }
 
           const store = await loadStore()
           const runtimeAuth = await refreshProviderAuth(providerID)
@@ -527,7 +507,7 @@ function createProviderHook(providerID: string): Plugin {
             fetch: async (requestInput: RequestInfo | URL, init?: RequestInit) => lbFetch(input, requestInput, init),
           }
         })
-        await trace("loader.exit", { providerID, mode })
+        await trace("loader.exit", { providerID })
         return response
       },
     },

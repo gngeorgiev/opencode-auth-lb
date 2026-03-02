@@ -2,16 +2,6 @@ import os from "node:os"
 import path from "node:path"
 import { appendFile, mkdir } from "node:fs/promises"
 
-export type DebugMode = "off" | "commands_only" | "loader_passthrough" | "lb_no_quota" | "full"
-
-const MODES = new Set<DebugMode>(["off", "commands_only", "loader_passthrough", "lb_no_quota", "full"])
-
-export function readMode(): DebugMode {
-  const raw = (process.env.OPENCODE_LB_MODE ?? "full").trim().toLowerCase()
-  if (MODES.has(raw as DebugMode)) return raw as DebugMode
-  return "full"
-}
-
 export function debugLogPath() {
   return process.env.OPENCODE_LB_DEBUG_LOG ?? path.join(os.homedir(), ".local", "share", "opencode", "openai-lb-debug.log")
 }
@@ -28,9 +18,9 @@ export async function trace(event: string, fields: Record<string, unknown> = {})
   }
 }
 
-export function telemetryEnabled(mode: DebugMode) {
+export function telemetryEnabled() {
   if (process.env.OPENCODE_LB_TELEMETRY === "0") return false
-  return mode === "full"
+  return true
 }
 
 export function maxAttempts() {

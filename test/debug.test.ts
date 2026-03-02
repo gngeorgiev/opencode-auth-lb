@@ -1,15 +1,12 @@
 import { describe, expect, test } from "vitest"
-import { maxAttempts, readMode } from "../src/debug.js"
+import { maxAttempts, telemetryEnabled } from "../src/debug.js"
 
 describe("debug", () => {
-  test("defaults mode to full", () => {
-    delete process.env.OPENCODE_LB_MODE
-    expect(readMode()).toBe("full")
-  })
-
-  test("parses known mode", () => {
-    process.env.OPENCODE_LB_MODE = "lb_no_quota"
-    expect(readMode()).toBe("lb_no_quota")
+  test("telemetry enabled by default", () => {
+    delete process.env.OPENCODE_LB_TELEMETRY
+    expect(telemetryEnabled()).toBe(true)
+    process.env.OPENCODE_LB_TELEMETRY = "0"
+    expect(telemetryEnabled()).toBe(false)
   })
 
   test("max attempts fallback", () => {
