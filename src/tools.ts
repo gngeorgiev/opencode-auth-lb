@@ -3,12 +3,17 @@ import { renderStatus } from "./commands.js"
 import { loadStore, saveStore } from "./storage.js"
 import type { StoreFile } from "./types.js"
 import { debugLogPath, maxAttempts, readMode, telemetryEnabled } from "./debug.js"
+import { maybeRefreshQuota, resetStaleQuotaFallback } from "./quota.js"
 
 export const LBStatusTool = tool({
   description: "Show OpenAI LB status including active account and usage",
   args: {},
   async execute() {
     const store = await loadStore()
+    const now = Date.now()
+    await maybeRefreshQuota(store, now)
+    resetStaleQuotaFallback(store, now)
+    await saveStore(store)
     return renderStatus(store)
   },
 })

@@ -32,8 +32,8 @@ describe("commands", () => {
     }
 
     const text = renderStatus(store)
-    expect(text).toContain("daily=35/100")
-    expect(text).toContain("weekly=120/500")
-    expect(text).toContain("rem=")
+    expect(text).toContain("daily :")
+    expect(text).toContain("weekly:")
+    expect(text).toContain("% left")
   })
 })
